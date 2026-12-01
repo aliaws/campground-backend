@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 /**
- * Settings page "Sync from HighLevel": reads the organization's own location
+ * Settings page "Sync from Lead Connector": reads the organization's own location
  * from Lead Connector (GET locations/{id}) and copies chosen values into the
  * business profile (name, email, phone, address, timezone) and the Settings
  * logo. preview() never saves; apply() re-reads Lead Connector itself, so
