@@ -23,6 +23,7 @@ class CategoryResource extends JsonResource
             'industry_type' => $this->industry_type,
             'rental_category_id' => $this->rental_category_id,
             'products_count' => $this->whenCounted('products'),
+            'active_products_count' => $this->whenCounted('active_products'),
             'engage_organization_location_id' => $this->engage_organization_location_id,
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,

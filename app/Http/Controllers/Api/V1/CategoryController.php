@@ -20,7 +20,11 @@ class CategoryController extends Controller
     public function index(Request $request): JsonResponse
     {
         $query = EngageCategory::where('engage_organization_location_id', $request->user()->resolveOrganizationLocationId())
-            ->withCount('products');
+            ->withCount([
+                'products',
+                // The Camp Store hides a category with no active products.
+                'products as active_products_count' => fn ($q) => $q->where('status', 'active'),
+            ]);
 
         if ($request->filled('industry_type')) {
             $query->where('industry_type', $request->industry_type);
