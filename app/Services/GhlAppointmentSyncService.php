@@ -214,6 +214,24 @@ class GhlAppointmentSyncService
             }
         }
 
+        // Lead Connector's list can lag the webhook by a moment: if what it
+        // returns is older than the change the webhook reports, ask again.
+        if ($match && $this->isOlderThanWebhook($match, $appointment)) {
+            foreach ((array) config('booking.appointment_webhook_retry_seconds', []) as $seconds) {
+                sleep(max(0, (int) $seconds));
+                $fresh = $this->findInSearch($ghlLocationId, $ids);
+                if ($fresh) {
+                    $match = $fresh;
+                }
+                if (! $match || ! $this->isOlderThanWebhook($match, $appointment)) {
+                    break;
+                }
+            }
+            if ($match && $this->isOlderThanWebhook($match, $appointment)) {
+                Log::info("{$eventType}: Lead Connector still lists the old version; the scheduled sync will apply it", ['ids' => $ids]);
+            }
+        }
+
         if (! $match) {
             // Not a rental appointment, or no longer listed (deleted / cancelled).
             $booking = $this->findBookingForAppointment($tenantId, $ids, $appointment['serviceBookingId'] ?? null, [], $calendarId);
@@ -231,6 +249,23 @@ class GhlAppointmentSyncService
 
         $outcome = $this->importAppointment($tenantId, $match, RecordSource::LEAD_CONNECTOR_WEBHOOK);
         Log::info("{$eventType} applied", ['appointment_id' => $match['id'] ?? null, 'outcome' => $outcome]);
+    }
+
+    /** The listed appointment was last changed before the change this webhook reports. */
+    private function isOlderThanWebhook(array $listed, array $webhookAppointment): bool
+    {
+        $webhookUpdated = $webhookAppointment['dateUpdated'] ?? null;
+        $listedUpdated = $listed['dateUpdated'] ?? null;
+
+        if (! is_string($webhookUpdated) || ! is_string($listedUpdated)) {
+            return false;
+        }
+
+        try {
+            return Carbon::parse($listedUpdated)->lt(Carbon::parse($webhookUpdated));
+        } catch (\Exception) {
+            return false;
+        }
     }
 
     /**

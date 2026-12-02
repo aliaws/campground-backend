@@ -40,6 +40,9 @@ class LeadConnectorAppointmentSyncTest extends TestCase
 
     private int $searchCalls = 0;
 
+    /** @var array<int, array<int, array>> lists returned by the next searches, in order (then). */
+    private array $searchSequence = [];
+
     /** The first N searches return nothing (a new appointment not listed yet). */
     private int $hiddenForCalls = 0;
 
@@ -64,7 +67,7 @@ class LeadConnectorAppointmentSyncTest extends TestCase
         $client->shouldReceive('getLocationId')->andReturn($this->org->engage_location_id);
         $client->shouldReceive('postToBackend')->andReturnUsing(function () {
             $this->searchCalls++;
-            $list = $this->searchCalls <= $this->hiddenForCalls ? [] : $this->appointments;
+            $list = $this->searchCalls <= $this->hiddenForCalls ? [] : ($this->searchSequence ? array_shift($this->searchSequence) : $this->appointments);
 
             return ['count' => count($list), 'appointments' => $list];
         });
@@ -178,6 +181,23 @@ class LeadConnectorAppointmentSyncTest extends TestCase
         $this->assertSame('2026-12-24', $booking->check_out_date->toDateString());
         $this->assertSame('152.00', (string) $booking->total_amount);
         $this->assertSame('152.00', (string) $booking->transactions->first()->amount);
+    }
+
+    public function test_update_webhook_waits_for_lead_connector_to_list_the_change(): void
+    {
+        config(['booking.appointment_webhook_retry_seconds' => [0, 0]]);
+        $this->appointments = [$this->appointment('a1', 'pending', ['dateUpdated' => '2026-12-02T19:00:00.000Z'])];
+        $this->service()->pullRentalAppointments($this->org->id);
+
+        // The next search still returns the old version, the one after it the new one.
+        $old = $this->appointment('a1', 'pending', ['dateUpdated' => '2026-12-02T19:00:00.000Z']);
+        $new = $this->appointment('a1', 'pending', ['endTime' => '2026-12-24T17:00:00.000Z', 'dateUpdated' => '2026-12-02T19:07:44.504Z']);
+        $this->searchSequence = [[$old]];
+        $this->appointments = [$new];
+
+        $this->service()->handleWebhook($this->org->id, ['appointment' => ['id' => 'a1', 'dateUpdated' => '2026-12-02T19:07:44.504Z']], 'AppointmentUpdate');
+
+        $this->assertSame('2026-12-24', EngageBooking::where('ghl_appointment_id', 'a1')->firstOrFail()->check_out_date->toDateString());
     }
 
     public function test_paid_booking_price_never_changes_from_lead_connector(): void
