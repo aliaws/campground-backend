@@ -66,15 +66,6 @@ return Application::configure(basePath: dirname(__DIR__))
         // the exceptions->render() JSON body below) is what's returned.
         $middleware->redirectGuestsTo(fn () => null);
     })
-    ->withSchedule(function (Schedule $schedule) {
-        // Requires one system crontab entry pointing at `artisan schedule:run`
-        // (standard Laravel scheduler setup) — not present in this repo/env,
-        // must be added by whoever manages the deployed server.
-        $schedule->command('ghl:sync-all')
-            ->daily()
-            ->withoutOverlapping()
-            ->onOneServer();
-    })
     ->withExceptions(function (Exceptions $exceptions) {
         // This app is API-only (no `web` route group, no `login` named
         // route) — Laravel's default unauthenticated-request handling tries
