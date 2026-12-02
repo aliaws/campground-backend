@@ -145,7 +145,7 @@ class LeadConnectorAppointmentSyncTest extends TestCase
         $this->assertSame(1, EngageBooking::where('engage_organization_location_id', $this->org->id)->count());
     }
 
-    public function test_delete_webhook_cancels_unpaid_and_leaves_paid_booking(): void
+    public function test_delete_webhook_cancels_unpaid_and_paid_bookings(): void
     {
         $this->appointments = [
             $this->appointment('a1', 'pending'),
@@ -157,7 +157,44 @@ class LeadConnectorAppointmentSyncTest extends TestCase
         $this->service()->handleWebhook($this->org->id, ['appointment' => ['id' => 'a2']], 'AppointmentDelete');
 
         $this->assertSame('cancelled', EngageBooking::where('ghl_appointment_id', 'a1')->value('status'));
-        $this->assertSame('confirmed', EngageBooking::where('ghl_appointment_id', 'a2')->value('status'));
+        // Paid too (stops holding the site); the refund is still due and shown on it.
+        $this->assertSame('cancelled', EngageBooking::where('ghl_appointment_id', 'a2')->value('status'));
+        $this->assertTrue(EngageBooking::where('ghl_appointment_id', 'a2')->firstOrFail()->isPaid());
+    }
+
+    public function test_booking_deleted_here_is_never_imported_again(): void
+    {
+        $this->appointments = [$this->appointment('a1', 'pending')];
+        $this->service()->pullRentalAppointments($this->org->id);
+        EngageBooking::where('ghl_appointment_id', 'a1')->firstOrFail()->delete();
+
+        // Still listed in Lead Connector for a moment, plus the delete webhook echo.
+        $result = $this->service()->pullRentalAppointments($this->org->id);
+        $this->service()->handleWebhook($this->org->id, ['appointment' => ['id' => 'a1']], 'AppointmentUpdate');
+        $this->service()->handleWebhook($this->org->id, ['appointment' => ['id' => 'a1']], 'AppointmentDelete');
+
+        $this->assertSame(0, $result['created']);
+        $this->assertSame(0, EngageBooking::where('engage_organization_location_id', $this->org->id)->count());
+        $this->assertSame(1, EngageBooking::withTrashed()->where('engage_organization_location_id', $this->org->id)->count());
+    }
+
+    public function test_booking_follows_a_campsite_change_made_in_lead_connector(): void
+    {
+        $productId = $this->makeProduct($this->org, ['product_type' => 'SERVICE']);
+        $other = EngageProductRental::create([
+            'product_id' => $productId, 'name' => 'Site 9', 'ghl_id' => 'cal-'.Str::random(8), 'service_id' => 'svc9', 'is_active' => true,
+        ]);
+        $this->appointments = [$this->appointment('a1', 'pending')];
+        $this->service()->pullRentalAppointments($this->org->id);
+
+        $this->appointments = [$this->appointment('a1', 'pending', ['calendarId' => $other->ghl_id])];
+        $this->service()->handleWebhook($this->org->id, ['appointment' => ['id' => 'a1']], 'AppointmentUpdate');
+
+        $booking = EngageBooking::with('transactions')->where('ghl_appointment_id', 'a1')->firstOrFail();
+        $this->assertSame($other->id, $booking->product_rental_id);
+        $this->assertSame($productId, $booking->product_id);
+        $this->assertSame($other->id, $booking->transactions->first()->product_rental_id);
+        $this->assertSame(1, EngageBooking::where('engage_organization_location_id', $this->org->id)->count());
     }
 
     public function test_create_webhook_imports_one_appointment_and_skips_one_being_saved_locally(): void
@@ -464,7 +501,7 @@ class LeadConnectorAppointmentSyncTest extends TestCase
         $this->assertSame(2, EngageBooking::where('engage_organization_location_id', $this->org->id)->count());
     }
 
-    public function test_unpaid_booking_is_cancelled_when_its_appointment_disappears_from_a_complete_list(): void
+    public function test_booking_is_cancelled_when_its_appointment_disappears_from_a_complete_list(): void
     {
         $this->appointments = [
             $this->appointment('a1', 'pending'),
@@ -477,9 +514,9 @@ class LeadConnectorAppointmentSyncTest extends TestCase
         $this->appointments = [$this->appointment('a3', 'pending', ['startTime' => '2027-03-01T17:00:00.000Z', 'endTime' => '2027-03-03T17:00:00.000Z'])];
         $result = $this->service()->pullRentalAppointments($this->org->id);
 
-        $this->assertSame(1, $result['cancelled']);
+        $this->assertSame(2, $result['cancelled']);
         $this->assertSame('cancelled', EngageBooking::where('ghl_appointment_id', 'a1')->value('status'));
-        $this->assertSame('confirmed', EngageBooking::where('ghl_appointment_id', 'a2')->value('status'));
+        $this->assertSame('cancelled', EngageBooking::where('ghl_appointment_id', 'a2')->value('status'));
         $this->assertSame('confirmed', EngageBooking::where('ghl_appointment_id', 'a3')->value('status'));
     }
 

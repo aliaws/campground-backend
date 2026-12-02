@@ -77,7 +77,7 @@ class EngageRentalTransaction extends Model
 
     public function booking(): BelongsTo
     {
-        return $this->belongsTo(EngageBooking::class);
+        return $this->belongsTo(EngageBooking::class)->withTrashed();
     }
 
     public function isPaid(): bool

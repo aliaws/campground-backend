@@ -9,10 +9,11 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class EngageBooking extends Model
 {
-    use HasUlids, LinksToWebhookLog;
+    use HasUlids, LinksToWebhookLog, SoftDeletes;
 
     protected $table = 'engage_bookings';
 
@@ -38,6 +39,7 @@ class EngageBooking extends Model
         'booking_start_time',
         'booking_end_time',
         'quantity',
+        'guests',
         'notes',
         'base_amount',
         'discount_amount',
@@ -55,6 +57,9 @@ class EngageBooking extends Model
         'engage_organization_location_id',
         'created_by',
         'source',
+        'deleted_by_user_id',
+        'deleted_by',
+        'delete_reason',
     ];
 
     protected function casts(): array
@@ -65,6 +70,7 @@ class EngageBooking extends Model
             'check_in' => 'datetime',
             'check_out' => 'datetime',
             'quantity' => 'integer',
+            'guests' => 'integer',
             'base_amount' => 'decimal:2',
             'discount_amount' => 'decimal:2',
             'total_amount' => 'decimal:2',
@@ -279,6 +285,29 @@ class EngageBooking extends Model
         $this->loadMissing('transactions');
 
         return $this->transactions->contains(fn ($t) => $t->isPaid());
+    }
+
+    /**
+     * What is still owed back to the customer before this reservation may be
+     * deleted: the paid amount minus every refund recorded so far. 0 for an
+     * unpaid reservation. Needs `transactions`.
+     */
+    public function amountLeftToRefund(): float
+    {
+        $this->loadMissing('transactions');
+        $paid = (float) $this->transactions->filter(fn ($t) => $t->isPaid())->sum('amount');
+
+        if ($paid <= 0) {
+            return 0.0;
+        }
+
+        return max(0.0, round($paid - (float) $this->refunds()->sum('amount'), 2));
+    }
+
+    /** Owner/admin delete: allowed once nothing is left to refund. Needs `transactions`. */
+    public function canBeDeleted(): bool
+    {
+        return $this->amountLeftToRefund() <= 0;
     }
 
     /**

@@ -108,41 +108,13 @@ class CustomerPortalController extends Controller
             return $response;
         }
 
-        $booking->loadMissing('transactions');
-
-        if ($booking->status === 'cancelled') {
-            return response()->json([
-                'success' => false,
-                'data' => null,
-                'message' => 'This reservation is already cancelled.',
-            ], 422);
-        }
-
-        if ($booking->isPaid()) {
-            return response()->json([
-                'success' => false,
-                'data' => null,
-                'message' => 'Paid reservations cannot be cancelled online. Please contact staff.',
-            ], 422);
-        }
-
-        try {
-            $booking = $this->bookingService->updateStatus($booking, 'cancelled');
-        } catch (\InvalidArgumentException $e) {
-            return response()->json([
-                'success' => false,
-                'data' => null,
-                'message' => $e->getMessage(),
-            ], 422);
-        }
-
-        $booking->loadMissing('product', 'transactions');
-
+        // Each campground has its own cancellation rules, so only its owner or
+        // admin cancels for now; online self-cancel by those rules comes later.
         return response()->json([
-            'success' => true,
-            'data' => new CustomerPortalBookingResource($booking),
-            'message' => 'Reservation cancelled.',
-        ]);
+            'success' => false,
+            'data' => null,
+            'message' => 'To cancel this reservation, please contact the campground.',
+        ], 422);
     }
 
     public function invoice(Request $request, EngageBooking $booking): JsonResponse

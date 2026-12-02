@@ -8,11 +8,13 @@ use App\Models\EngageCustomer;
 use App\Models\EngageProduct;
 use App\Models\EngageProductRental;
 use App\Models\EngageRentalTransaction;
+use App\Models\User;
 use App\Support\RecordSource;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class BookingService
@@ -259,6 +261,10 @@ class BookingService
 
         [$product, $rental] = $resolved;
         $quantity = (int) ($data['quantity'] ?? 1);
+
+        if (! empty($data['guests']) && $rental->max_guests !== null && (int) $data['guests'] > (int) $rental->max_guests * max($quantity, 1)) {
+            throw new \InvalidArgumentException("This campsite takes at most {$rental->max_guests} guests.");
+        }
 
         $detail = $this->gateway->fetchRentalDetail($rental);
         $quote = $this->quoteFromDetail($detail, $rental, $data['check_in_date'], $data['check_out_date'], $quantity);
@@ -1021,5 +1027,301 @@ class BookingService
         if ($detail->maxDuration() && $nights > $detail->maxDuration()) {
             throw new \InvalidArgumentException("Maximum stay is {$detail->maxDuration()} {$unit}(s).");
         }
+    }
+
+    /**
+     * Staff edit of a reservation: campsite, dates, guest count, guest
+     * details, notes and (unpaid only) price. Availability is checked
+     * first, not counting this reservation, so an edit can't double-book.
+     *
+     * A reservation in Lead Connector is moved there first, the same single
+     * booking (GhlBookingService::updateBooking()), and only saved here once
+     * that succeeds. Its campsite can't change (Lead Connector doesn't allow it). An unpaid stay moved to other dates or another site is
+     * re-priced unless staff set a price; a paid one keeps what was paid.
+     * Guests and notes are local; guest details sync to the contact.
+     *
+     * @param  array{campsite_id?:string, check_in_date?:string, check_out_date?:string, guests?:int|null, notes?:string|null, total_amount?:float|string, customer?:array{name?:string, email?:string|null, phone?:string|null}}  $data
+     */
+    public function updateReservation(EngageBooking $booking, array $data): EngageBooking
+    {
+        $booking->loadMissing(['transactions', 'product', 'productRental', 'customer']);
+
+        if ($booking->trashed() || $booking->isCancelled()) {
+            throw new \InvalidArgumentException('A cancelled or deleted reservation cannot be edited.');
+        }
+
+        $inLeadConnector = ! empty($booking->ghl_booking_id);
+        $changes = [];
+
+        // Campsite and dates.
+        $product = $booking->product;
+        $rental = $booking->productRental;
+        if (! empty($data['campsite_id'])) {
+            $resolved = $this->resolver->resolve($data['campsite_id'], $booking->engage_organization_location_id);
+            if (! $resolved) {
+                throw new \InvalidArgumentException('That campsite was not found.');
+            }
+            [$product, $rental] = $resolved;
+        }
+
+        $checkIn = $data['check_in_date'] ?? $booking->check_in_date->toDateString();
+        $checkOut = $data['check_out_date'] ?? $booking->check_out_date->toDateString();
+        if ($checkOut <= $checkIn) {
+            throw new \InvalidArgumentException('Check-out must be after check-in.');
+        }
+
+        $moved = ($rental?->id !== $booking->product_rental_id)
+            || $checkIn !== $booking->check_in_date->toDateString()
+            || $checkOut !== $booking->check_out_date->toDateString();
+
+        // Lead Connector doesn't allow a booking's campsite to change (its own
+        // screen locks it; its API accepts it but leaves the old site blocked,
+        // checked 2026-12-02). Only dates move there.
+        if ($inLeadConnector && $rental?->id !== $booking->product_rental_id) {
+            throw new \InvalidArgumentException('Lead Connector doesn\'t allow changing the campsite of a booking. Change the dates here, or cancel and book the new campsite.');
+        }
+
+        if ($moved) {
+            $this->assertCampsiteFree($booking, $rental, $checkIn, $checkOut);
+
+            $changes += [
+                'product_id' => $product->id,
+                'product_rental_id' => $rental->id,
+                'check_in_date' => $checkIn,
+                'check_out_date' => $checkOut,
+            ];
+        }
+
+        // Guest count, against the (possibly new) campsite's capacity.
+        if (array_key_exists('guests', $data)) {
+            $guests = $data['guests'] === null ? null : (int) $data['guests'];
+            $capacity = $rental?->max_guests;
+            if ($guests !== null && $capacity !== null && $guests > (int) $capacity * max((int) $booking->quantity, 1)) {
+                throw new \InvalidArgumentException("This campsite takes at most {$capacity} guests.");
+            }
+            $changes['guests'] = $guests;
+        } elseif ($moved && $booking->guests && $rental?->max_guests !== null
+            && $booking->guests > (int) $rental->max_guests * max((int) $booking->quantity, 1)) {
+            throw new \InvalidArgumentException("The new campsite takes at most {$rental->max_guests} guests; lower the guest count.");
+        }
+
+        if (array_key_exists('notes', $data)) {
+            $changes['notes'] = $data['notes'];
+        }
+
+        // Price: never on a paid reservation.
+        $newTotal = null;
+        if (array_key_exists('total_amount', $data) && $data['total_amount'] !== null
+            && round((float) $data['total_amount'], 2) !== round((float) $booking->total_amount, 2)) {
+            if ($booking->isPaid()) {
+                throw new \InvalidArgumentException('The price of a paid reservation cannot be changed.');
+            }
+            if (! empty($booking->ghl_invoice_id) && ! $inLeadConnector) {
+                throw new \InvalidArgumentException('Changing the price of a reservation that has a Lead Connector invoice but no Lead Connector booking is not available.');
+            }
+            $newTotal = round((float) $data['total_amount'], 2);
+            $changes['total_amount'] = $newTotal;
+        } elseif ($moved && ! $booking->isPaid()) {
+            // Unpaid and moved: price it for the new stay (live campsite pricing).
+            try {
+                $quote = $this->quote($product, $rental, $checkIn, $checkOut, max((int) $booking->quantity, 1));
+                $newTotal = round((float) $quote['total_amount'], 2);
+                $changes += [
+                    'base_amount' => $quote['subtotal'],
+                    'discount_amount' => $quote['discount_amount'],
+                    'total_amount' => $newTotal,
+                    'price_breakdown' => $quote,
+                ];
+            } catch (\Exception $e) {
+                Log::warning('Could not re-price a moved reservation; price kept', ['booking_id' => $booking->id, 'error' => $e->getMessage()]);
+            }
+        }
+
+        // Lead Connector first, from the new values; nothing is saved here if it fails.
+        $pushToLeadConnector = $inLeadConnector && ($moved || $newTotal !== null);
+        if ($pushToLeadConnector) {
+            $booking->fill($changes);
+            if ($moved) {
+                $booking->setRelation('product', $product)->setRelation('productRental', $rental);
+            }
+
+            try {
+                $this->ghlBookingService->updateBooking($booking);
+            } catch (\Exception $e) {
+                $booking->refresh();
+
+                throw $e;
+            }
+        }
+
+        DB::transaction(function () use ($booking, $changes, $newTotal, $moved, $product, $rental, $checkIn, $checkOut) {
+            if ($changes) {
+                $booking->update($changes);
+            }
+
+            $transactionChanges = [];
+            if ($moved) {
+                $transactionChanges += [
+                    'product_id' => $product->id,
+                    'product_rental_id' => $rental->id,
+                    'rental_name' => $rental->name ?? $product->name,
+                    'check_in_date' => $checkIn,
+                    'check_out_date' => $checkOut,
+                ];
+            }
+            if ($transactionChanges) {
+                $booking->transactions()->update($transactionChanges);
+            }
+            if ($newTotal !== null) {
+                $booking->transactions()->where('status', '!=', 'paid')->update([
+                    'amount' => $newTotal,
+                    'unit_price' => round($newTotal / max((int) $booking->quantity, 1), 2),
+                ]);
+            }
+        });
+
+        // Guest details live on the customer (shared by their other reservations).
+        if (! empty($data['customer']) && $booking->customer) {
+            $booking->customer->update(array_intersect_key($data['customer'], array_flip(['name', 'email', 'phone'])));
+
+            try {
+                app(GhlService::class)->syncContactToGhl($booking->customer->fresh(), $booking->engage_organization_location_id);
+            } catch (\Exception $e) {
+                Log::error('Lead Connector contact sync failed after a reservation edit', [
+                    'booking_id' => $booking->id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return $booking->fresh()->load(['customer.customerAccount', 'product.rentals', 'productRental', 'transactions']);
+    }
+
+    /**
+     * Owner/admin delete. A paid reservation must be refunded first (in
+     * full); never deleted silently. Lead Connector goes first — the linked
+     * booking is deleted there and an unpaid invoice voided, so the site
+     * opens up online — and only then is the reservation cancelled and
+     * soft-deleted here with who and when. A Lead Connector failure leaves
+     * everything unchanged.
+     */
+    public function deleteReservation(EngageBooking $booking, User $user, ?string $reason = null): void
+    {
+        $booking->loadMissing('transactions');
+
+        if ($booking->trashed()) {
+            throw new \InvalidArgumentException('This reservation is already deleted.');
+        }
+
+        $left = $booking->amountLeftToRefund();
+        if ($left > 0) {
+            throw new \InvalidArgumentException('This reservation is paid. Refund the remaining $'.number_format($left, 2).' first, then delete it.');
+        }
+
+        if ($booking->ghl_booking_id) {
+            if ($booking->isCancelled()) {
+                // Already removed when it was cancelled (e.g. Refund + cancel); a second delete may 404.
+                try {
+                    $this->ghlBookingService->cancelBooking($booking);
+                } catch (\Exception $e) {
+                    Log::info('Lead Connector booking of a cancelled reservation could not be deleted (likely already gone)', [
+                        'booking_id' => $booking->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            } else {
+                $this->ghlBookingService->cancelBooking($booking);
+            }
+        }
+
+        // Void an unpaid invoice so its pay link dies, unless other campsites
+        // of the same Lead Connector order still use it.
+        if ($booking->ghl_invoice_id && ! $booking->isPaid()
+            && ! in_array($booking->ghl_invoice_status, ['paid', 'void', 'partially_paid'], true)) {
+            $sharedWithOthers = EngageBooking::where('ghl_invoice_id', $booking->ghl_invoice_id)
+                ->where('id', '!=', $booking->id)
+                ->where('status', '!=', 'cancelled')
+                ->exists();
+
+            if (! $sharedWithOthers) {
+                $this->ghlBookingService->voidInvoice($booking);
+            }
+        }
+
+        DB::transaction(function () use ($booking, $user, $reason) {
+            $booking->update([
+                'status' => 'cancelled',
+                'deleted_by_user_id' => $user->id,
+                'deleted_by' => User::createdByLabel($user, ''),
+                'delete_reason' => $reason,
+            ]);
+            $booking->delete();
+        });
+
+        Log::info('Reservation deleted by staff', ['booking_id' => $booking->id, 'user_id' => $user->id]);
+    }
+
+    /** Local stock (stored per campsite) and Lead Connector, not counting this booking. */
+    private function assertCampsiteFree(EngageBooking $booking, EngageProductRental $rental, string $checkIn, string $checkOut): void
+    {
+        $quantity = max((int) $booking->quantity, 1);
+
+        if ($rental->quantity !== null) {
+            $booked = (int) EngageBooking::where('product_rental_id', $rental->id)
+                ->where('id', '!=', $booking->id)
+                ->where('status', '!=', 'cancelled')
+                ->where('check_in_date', '<', $checkOut)
+                ->where('check_out_date', '>', $checkIn)
+                ->sum('quantity');
+
+            if ((int) $rental->quantity - $booked < $quantity) {
+                throw new \InvalidArgumentException('This campsite is already booked for those dates.');
+            }
+        }
+
+        try {
+            $detail = $this->gateway->fetchRentalDetail($rental);
+        } catch (\Exception $e) {
+            Log::warning('Lead Connector campsite detail unavailable; using local availability only', [
+                'product_rental_id' => $rental->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return;
+        }
+
+        foreach ($this->nightsNotHeldYet($booking, $rental, $checkIn, $checkOut) as [$from, $to]) {
+            $this->assertFreeInLeadConnector($rental, $detail, $from, $to, $quantity);
+        }
+    }
+
+    /**
+     * The date ranges Lead Connector must be asked about. Its availability
+     * check can't leave this booking out, so for a booking already there on
+     * the same campsite only the added nights are checked.
+     *
+     * @return array<int, array{0:string, 1:string}>
+     */
+    private function nightsNotHeldYet(EngageBooking $booking, EngageProductRental $rental, string $checkIn, string $checkOut): array
+    {
+        $oldIn = $booking->getOriginal('check_in_date');
+        $oldOut = $booking->getOriginal('check_out_date');
+        $oldIn = $oldIn instanceof \DateTimeInterface ? $oldIn->format('Y-m-d') : substr((string) $oldIn, 0, 10);
+        $oldOut = $oldOut instanceof \DateTimeInterface ? $oldOut->format('Y-m-d') : substr((string) $oldOut, 0, 10);
+
+        $sameHeldSite = $booking->ghl_booking_id && $booking->getOriginal('product_rental_id') === $rental->id && ! $booking->isCancelled();
+        if (! $sameHeldSite || $checkOut <= $oldIn || $checkIn >= $oldOut) {
+            return [[$checkIn, $checkOut]];
+        }
+
+        $ranges = [];
+        if ($checkIn < $oldIn) {
+            $ranges[] = [$checkIn, $oldIn];
+        }
+        if ($checkOut > $oldOut) {
+            $ranges[] = [$oldOut, $checkOut];
+        }
+
+        return $ranges;
     }
 }

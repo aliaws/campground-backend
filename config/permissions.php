@@ -204,6 +204,18 @@ return [
             'group' => 'bookings', 'label' => "Update a reservation's status",
             'roles' => ['owner', 'admin', 'staff'], 'decider' => 'role+org',
         ],
+        'booking.update' => [
+            'group' => 'bookings', 'label' => 'Edit a reservation (campsite, dates, guests, guest details, notes, unpaid price)',
+            'roles' => ['owner', 'admin', 'staff'], 'decider' => 'role+org',
+        ],
+        'booking.cancel' => [
+            'group' => 'bookings', 'label' => 'Cancel a reservation',
+            'roles' => ['owner', 'admin'], 'decider' => 'role+org',
+        ],
+        'booking.delete' => [
+            'group' => 'bookings', 'label' => 'Delete a reservation (removed in Lead Connector too; paid ones refunded first)',
+            'roles' => ['owner', 'admin'], 'decider' => 'role+org',
+        ],
         'booking.check_in_out' => [
             'group' => 'bookings', 'label' => 'Record reservation check-in/out',
             'roles' => ['owner', 'admin', 'staff'], 'decider' => 'role+org',

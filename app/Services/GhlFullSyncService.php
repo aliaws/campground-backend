@@ -679,7 +679,8 @@ class GhlFullSyncService
     ): ?EngageBooking {
         $ghlBookingId = $ghlBookingMatch['id'] ?? null;
 
-        $existing = EngageBooking::where('engage_organization_location_id', $tenantId)
+        $existing = EngageBooking::withTrashed()
+            ->where('engage_organization_location_id', $tenantId)
             ->where(function ($q) use ($ghlInvoiceId, $ghlBookingId) {
                 $q->where('ghl_invoice_id', $ghlInvoiceId);
                 if ($ghlBookingId) {
@@ -687,6 +688,11 @@ class GhlFullSyncService
                 }
             })
             ->first();
+
+        // Deleted here by staff: never recreated from its paid invoice.
+        if ($existing?->trashed()) {
+            return null;
+        }
 
         if ($existing) {
             return $existing;

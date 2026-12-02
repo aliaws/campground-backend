@@ -12,7 +12,8 @@ class CustomerPortalBookingResource extends JsonResource
     {
         $isPaid = $this->isPaid();
         $isCancelled = $this->status === 'cancelled';
-        $canCancel = ! $isPaid && ! $isCancelled;
+        // Online self-cancel is off: each campground's owner/admin cancels under its own rules.
+        $canCancel = false;
 
         return [
             'id' => $this->id,

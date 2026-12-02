@@ -39,6 +39,11 @@ class BookingResource extends JsonResource
             'security_deposit_amount' => (float) $this->security_deposit_amount,
             'price_breakdown' => $this->price_breakdown,
             'status' => $this->status,
+            'guests' => $this->guests,
+            'capacity' => $this->whenLoaded('productRental', fn () => $this->productRental?->max_guests),
+            // Owner/admin delete: allowed once nothing paid is left to refund.
+            'amount_left_to_refund' => $this->whenLoaded('transactions', fn () => $this->amountLeftToRefund()),
+            'can_delete' => $this->whenLoaded('transactions', fn () => $this->canBeDeleted()),
             'ghl_opportunity_id' => $this->ghl_opportunity_id,
             'ghl_booking_id' => $this->ghl_booking_id,
             'ghl_invoice_id' => $this->ghl_invoice_id,

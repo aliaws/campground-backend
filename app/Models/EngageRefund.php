@@ -60,7 +60,7 @@ class EngageRefund extends Model
 
     public function booking(): BelongsTo
     {
-        return $this->belongsTo(EngageBooking::class, 'booking_id');
+        return $this->belongsTo(EngageBooking::class, 'booking_id')->withTrashed();
     }
 
     public function customer(): BelongsTo

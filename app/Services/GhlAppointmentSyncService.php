@@ -189,8 +189,8 @@ class GhlAppointmentSyncService
         if ($eventType === 'AppointmentDelete') {
             $booking = $this->findBookingForAppointment($tenantId, $ids, $appointment['serviceBookingId'] ?? null, [], $calendarId);
 
-            if (! $booking) {
-                Log::info('AppointmentDelete for an appointment with no local booking', ['ids' => $ids]);
+            if (! $booking || $booking->trashed()) {
+                Log::info('AppointmentDelete for an appointment with no local booking (or one already deleted here)', ['ids' => $ids]);
 
                 return;
             }
@@ -219,7 +219,7 @@ class GhlAppointmentSyncService
             $booking = $this->findBookingForAppointment($tenantId, $ids, $appointment['serviceBookingId'] ?? null, [], $calendarId);
             $status = $appointment['appointmentStatus'] ?? $appointment['status'] ?? null;
 
-            if ($booking && in_array($status, self::CANCELLED_STATUSES, true)) {
+            if ($booking && ! $booking->trashed() && in_array($status, self::CANCELLED_STATUSES, true)) {
                 $this->cancelForCancelledAppointment($booking);
             } else {
                 // The appointment sync imports it later and links it to this webhook (see importAppointment()).
@@ -293,6 +293,10 @@ class GhlAppointmentSyncService
             || in_array($appointment['appointmentStatus'] ?? null, self::CANCELLED_STATUSES, true);
 
         $booking = $this->findBookingForAppointment($tenantId, array_filter([$appointmentId]), $ghlBookingId, $invoiceIds, $appointment['calendarId'] ?? null);
+
+        if ($booking?->trashed()) {
+            return 'skipped:deleted';
+        }
 
         if ($booking) {
             // No-op unless a webhook is being processed: links its log to this booking.
@@ -399,13 +403,13 @@ class GhlAppointmentSyncService
             return false;
         }
 
+        // A paid booking is cancelled too (it must stop holding the site), but
+        // the money stays recorded: staff see "Refund" on it until refunded.
         if ($booking->isPaid()) {
-            Log::warning('Appointment cancelled or deleted in Lead Connector for a paid booking; booking left as is', [
+            Log::warning('Appointment cancelled or deleted in Lead Connector for a paid booking; cancelled here, refund still due', [
                 'booking_id' => $booking->id,
                 'ghl_booking_id' => $booking->ghl_booking_id,
             ]);
-
-            return false;
         }
 
         $booking->update(['status' => 'cancelled']);
@@ -432,7 +436,10 @@ class GhlAppointmentSyncService
         $appointmentIds = array_values(array_filter($appointmentIds, fn ($id) => is_string($id) && $id !== ''));
 
         if ($appointmentIds) {
-            $booking = EngageBooking::where('engage_organization_location_id', $tenantId)
+            // Deleted bookings included: a booking staff deleted here must
+            // not be imported again from its (possibly still listed) appointment.
+            $booking = EngageBooking::withTrashed()
+                ->where('engage_organization_location_id', $tenantId)
                 ->whereIn('ghl_appointment_id', $appointmentIds)
                 ->first();
 
@@ -446,7 +453,8 @@ class GhlAppointmentSyncService
             return null;
         }
 
-        $query = EngageBooking::where('engage_organization_location_id', $tenantId)
+        $query = EngageBooking::withTrashed()
+            ->where('engage_organization_location_id', $tenantId)
             ->whereNull('ghl_appointment_id')
             ->where(function ($q) use ($bookingIds, $invoiceIds) {
                 if ($bookingIds) {
@@ -476,7 +484,19 @@ class GhlAppointmentSyncService
         return $query->orderByRaw('CASE WHEN ghl_booking_id IS NULL THEN 1 ELSE 0 END')->first();
     }
 
-    /** Link the appointment and follow date / quantity changes made in Lead Connector. */
+    /** The campsite (rental row) of a Lead Connector calendar id in this organization. */
+    private function rentalForCalendar(string $tenantId, ?string $calendarId): ?EngageProductRental
+    {
+        if (! $calendarId) {
+            return null;
+        }
+
+        return EngageProductRental::where('ghl_id', $calendarId)
+            ->whereHas('product', fn ($q) => $q->where('engage_organization_location_id', $tenantId))
+            ->first();
+    }
+
+    /** Link the appointment and follow date, quantity, campsite and confirmed-status changes made in Lead Connector. */
     private function updateFromAppointment(EngageBooking $booking, array $appointment): bool
     {
         $changes = [];
@@ -502,6 +522,18 @@ class GhlAppointmentSyncService
             if ($quantity > 0 && (int) $booking->quantity !== $quantity) {
                 $changes['quantity'] = $quantity;
             }
+
+            // Moved to another campsite in Lead Connector (its calendar changed).
+            $rental = $this->rentalForCalendar($booking->engage_organization_location_id, $appointment['calendarId'] ?? null);
+            if ($rental && $rental->id !== $booking->product_rental_id) {
+                $dateChanges['product_id'] = $rental->product_id;
+                $dateChanges['product_rental_id'] = $rental->id;
+            }
+
+            // Confirmed by hand in Lead Connector.
+            if (($appointment['appointmentStatus'] ?? null) === 'confirmed' && $booking->status !== 'confirmed') {
+                $changes['status'] = 'confirmed';
+            }
         }
 
         if (empty($changes) && empty($dateChanges)) {
@@ -511,8 +543,12 @@ class GhlAppointmentSyncService
         $booking->update($changes + $dateChanges);
 
         if (! empty($dateChanges)) {
-            $booking->transactions()->update($dateChanges);
-            Log::info('Booking dates updated from Lead Connector appointment', [
+            $transactionChanges = $dateChanges;
+            if (isset($dateChanges['product_rental_id'])) {
+                $transactionChanges['rental_name'] = EngageProductRental::find($dateChanges['product_rental_id'])?->name;
+            }
+            $booking->transactions()->update(array_filter($transactionChanges, fn ($v) => $v !== null));
+            Log::info('Booking dates / campsite updated from Lead Connector appointment', [
                 'booking_id' => $booking->id,
                 'changes' => $dateChanges,
             ]);
@@ -568,7 +604,7 @@ class GhlAppointmentSyncService
 
     /**
      * An appointment deleted in Lead Connector disappears from the list, so
-     * the pull never sees it as cancelled. Upcoming, unpaid bookings that came
+     * the pull never sees it as cancelled. Upcoming bookings (paid ones too, refund still due) that came
      * from a Lead Connector appointment no longer listed are cancelled (same
      * rule as AppointmentDelete). Only called with a complete list.
      */

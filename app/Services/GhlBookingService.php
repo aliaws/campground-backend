@@ -581,6 +581,66 @@ class GhlBookingService
         }
     }
 
+    /**
+     * Moves the existing Lead Connector booking (dates, campsite, quantity,
+     * price) — the same single booking, never a new one. Same call Lead
+     * Connector's own calendar page makes on Save (captured 2026-12-02):
+     * PUT backend.../calendars/bookings/manage/{serviceBookingId}. Reads the
+     * new values from $booking (may be unsaved). Throws on failure.
+     */
+    public function updateBooking(EngageBooking $booking): void
+    {
+        if (! $booking->ghl_booking_id) {
+            throw new \InvalidArgumentException('This reservation is not in Lead Connector.');
+        }
+
+        $booking->loadMissing(['customer', 'product', 'productRental']);
+        $product = $booking->product;
+        $rental = $booking->productRental;
+
+        if (! $rental?->ghl_id) {
+            throw new \InvalidArgumentException('This campsite is not linked to Lead Connector. Pull services first.');
+        }
+
+        $detail = $this->gateway->fetchRentalDetail($rental);
+        $baseDetail = ($rental->service_id && $rental->service_id !== $rental->ghl_id)
+            ? $this->gateway->fetchServiceDetail($rental->service_id)
+            : $detail;
+
+        $locationId = $this->client->getLocationId();
+        if (! $locationId) {
+            throw new \RuntimeException('GHL location not configured. Please authorize via OAuth.');
+        }
+
+        $customer = $booking->customer;
+        $quantity = max((int) $booking->quantity, 1);
+        $service = $this->buildSelectedService($booking, $product, $rental, $detail, $baseDetail, $this->client->getTimezone());
+        $service['skipSchedulingNotice'] = false;
+        $service['status'] = 'booked';
+        $service['unitPrice'] = round((float) $booking->total_amount / $quantity, 2);
+        $service['deleted'] = false;
+        $service['addOns'] = [];
+        $service['additionalEntities'] = [];
+
+        $payload = [
+            'locationId' => $locationId,
+            'contactId' => $this->ensureGhlContactId($customer, $booking->engage_organization_location_id),
+            'source' => 'calendar_page',
+            'selectedSlotInfo' => ['services' => [$service]],
+            'slotIntervalMinutes' => 15,
+            'appointmentTitle' => $customer?->name ?? 'Reservation',
+            'industryType' => 'rental',
+        ];
+
+        try {
+            $response = $this->client->putToBackend("calendars/bookings/manage/{$booking->ghl_booking_id}", $payload);
+            $this->logOutbound('booking.updated', $payload, $response, $booking);
+        } catch (\Exception $e) {
+            $this->logOutbound('booking.updated', $payload, ['error' => $e->getMessage()], $booking);
+            throw $e;
+        }
+    }
+
     public function cancelBooking(EngageBooking $booking): void
     {
         if (! $booking->ghl_booking_id) {

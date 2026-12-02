@@ -218,6 +218,9 @@ Route::prefix('v1')->group(function () {
         Route::post('/bookings/{booking}/confirm', [BookingController::class, 'confirm']);
         Route::post('/bookings/{booking}/retry-invoice', [BookingController::class, 'retryInvoice']);
         Route::post('/bookings/{booking}/pay-cash', [BookingController::class, 'payCash']);
+        // Staff edit: campsite, dates, guest count, guest details, notes, unpaid price.
+        Route::put('/bookings/{booking}', [BookingController::class, 'update'])
+            ->middleware('permission:booking.update');
 
         // Transactions — sole source of truth split across two tables as of
         // the 2026-08-10 refactor (no more generic /transactions*).
@@ -276,6 +279,9 @@ Route::prefix('v1')->group(function () {
                 ->middleware('permission:booking.fix_lead_connector');
             Route::post('/bookings/{booking}/move-and-create-in-lead-connector', [BookingController::class, 'moveAndCreateInLeadConnector'])
                 ->middleware('permission:booking.fix_lead_connector');
+            // Delete (soft): removes the booking in Lead Connector first. Paid ones must be refunded first.
+            Route::delete('/bookings/{booking}', [BookingController::class, 'destroy'])
+                ->middleware('permission:booking.delete');
 
             // Refunds — recorded here, the money is sent back in Lead Connector.
             Route::get('/refunds', [RefundController::class, 'index'])

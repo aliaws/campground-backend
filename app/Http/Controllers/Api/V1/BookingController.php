@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\QuoteBookingRequest;
 use App\Http\Requests\StoreBookingRequest;
 use App\Http\Requests\UpdateBookingCheckInOutRequest;
+use App\Http\Requests\UpdateBookingRequest;
 use App\Http\Requests\UpdateBookingStatusRequest;
 use App\Http\Resources\BookingResource;
 use App\Models\EngageBooking;
@@ -16,6 +17,7 @@ use App\Services\GhlBookingService;
 use App\Services\GhlService;
 use App\Services\RentalResolver;
 use App\Services\RentalTransactionService;
+use App\Support\PermissionMatrix;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -211,6 +213,59 @@ class BookingController extends Controller
         ]);
     }
 
+    /** Staff edit (see BookingService::updateReservation()). */
+    public function update(UpdateBookingRequest $request, EngageBooking $booking): JsonResponse
+    {
+        if ($booking->engage_organization_location_id !== $request->user()->resolveOrganizationLocationId()) {
+            return response()->json(['success' => false, 'data' => null, 'message' => 'Reservation not found.'], 404);
+        }
+
+        try {
+            $booking = $this->bookingService->updateReservation(
+                $this->ghlService->reconcileInvoiceStatus($booking),
+                $request->validated(),
+            );
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['success' => false, 'data' => null, 'message' => $e->getMessage()], 422);
+        } catch (\Exception $e) {
+            return response()->json(['success' => false, 'data' => null, 'message' => 'Failed to update the reservation: '.$e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => new BookingResource($booking),
+            'message' => 'Reservation updated.',
+        ]);
+    }
+
+    /** Owner/admin delete (see BookingService::deleteReservation()). */
+    public function destroy(Request $request, EngageBooking $booking): JsonResponse
+    {
+        if ($booking->engage_organization_location_id !== $request->user()->resolveOrganizationLocationId()) {
+            return response()->json(['success' => false, 'data' => null, 'message' => 'Reservation not found.'], 404);
+        }
+
+        $data = $request->validate(['reason' => ['nullable', 'string', 'max:500']]);
+
+        try {
+            $this->bookingService->deleteReservation(
+                $this->ghlService->reconcileInvoiceStatus($booking),
+                $request->user(),
+                $data['reason'] ?? null,
+            );
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['success' => false, 'data' => null, 'message' => $e->getMessage()], 422);
+        } catch (\Exception $e) {
+            return response()->json(['success' => false, 'data' => null, 'message' => 'Failed to delete the reservation in Lead Connector, nothing was changed: '.$e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => null,
+            'message' => 'Reservation deleted here and in Lead Connector.',
+        ]);
+    }
+
     /** Emails the customer their existing unpaid invoice again (see BookingService::resendInvoice()). */
     public function resendInvoice(Request $request, EngageBooking $booking): JsonResponse
     {
@@ -366,6 +421,11 @@ class BookingController extends Controller
     {
         if ($booking->engage_organization_location_id !== $request->user()->resolveOrganizationLocationId()) {
             return response()->json(['success' => false, 'data' => null, 'message' => 'Reservation not found.'], 404);
+        }
+
+        // Cancelling follows each campground's own rules: owner/admin only.
+        if ($request->validated('status') === 'cancelled' && ! PermissionMatrix::allows($request->user(), 'booking.cancel')) {
+            return response()->json(['success' => false, 'data' => null, 'message' => 'Only an owner or admin can cancel a reservation.'], 403);
         }
 
         try {
