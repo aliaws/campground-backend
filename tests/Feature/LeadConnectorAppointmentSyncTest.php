@@ -162,6 +162,35 @@ class LeadConnectorAppointmentSyncTest extends TestCase
         $this->assertTrue(EngageBooking::where('ghl_appointment_id', 'a2')->firstOrFail()->isPaid());
     }
 
+    public function test_unpaid_booking_follows_a_price_change_made_in_lead_connector(): void
+    {
+        $this->appointments = [$this->appointment('a1', 'pending', ['paymentMeta' => ['amount' => 76, 'totalAmount' => 76]])];
+        $this->service()->pullRentalAppointments($this->org->id);
+
+        // Dates extended in Lead Connector: amount follows, totalAmount keeps the old price.
+        $this->appointments = [$this->appointment('a1', 'pending', [
+            'endTime' => '2026-12-24T17:00:00.000Z',
+            'paymentMeta' => ['amount' => 152, 'totalAmount' => 76],
+        ])];
+        $this->service()->handleWebhook($this->org->id, ['appointment' => ['id' => 'a1']], 'AppointmentUpdate');
+
+        $booking = EngageBooking::with('transactions')->where('ghl_appointment_id', 'a1')->firstOrFail();
+        $this->assertSame('2026-12-24', $booking->check_out_date->toDateString());
+        $this->assertSame('152.00', (string) $booking->total_amount);
+        $this->assertSame('152.00', (string) $booking->transactions->first()->amount);
+    }
+
+    public function test_paid_booking_price_never_changes_from_lead_connector(): void
+    {
+        $this->appointments = [$this->appointment('a1', 'completed', ['paymentMeta' => ['amount' => 76, 'totalAmount' => 76]])];
+        $this->service()->pullRentalAppointments($this->org->id);
+
+        $this->appointments = [$this->appointment('a1', 'completed', ['paymentMeta' => ['amount' => 152, 'totalAmount' => 76]])];
+        $this->service()->pullRentalAppointments($this->org->id);
+
+        $this->assertSame('76.00', (string) EngageBooking::where('ghl_appointment_id', 'a1')->value('total_amount'));
+    }
+
     public function test_booking_deleted_here_is_never_imported_again(): void
     {
         $this->appointments = [$this->appointment('a1', 'pending')];

@@ -484,6 +484,19 @@ class GhlAppointmentSyncService
         return $query->orderByRaw('CASE WHEN ghl_booking_id IS NULL THEN 1 ELSE 0 END')->first();
     }
 
+    /**
+     * The appointment's current price. `paymentMeta.amount` follows edits made
+     * in Lead Connector; `totalAmount` keeps the price it was booked at (seen
+     * live 2026-12-02: amount 152, totalAmount 76 after a date change).
+     */
+    private function appointmentAmount(array $appointment): ?float
+    {
+        $payment = $appointment['paymentMeta'] ?? [];
+        $value = $payment['amount'] ?? $payment['totalAmount'] ?? null;
+
+        return is_numeric($value) ? (float) $value : null;
+    }
+
     /** The campsite (rental row) of a Lead Connector calendar id in this organization. */
     private function rentalForCalendar(string $tenantId, ?string $calendarId): ?EngageProductRental
     {
@@ -536,11 +549,29 @@ class GhlAppointmentSyncService
             }
         }
 
+        // Re-priced in Lead Connector (e.g. dates changed there). Unpaid only:
+        // a paid reservation's price never changes.
+        $newAmount = null;
+        $amount = $this->appointmentAmount($appointment);
+        if ($amount !== null && $amount > 0 && ! $booking->isCancelled()
+            && round($amount, 2) !== round((float) $booking->total_amount, 2) && ! $booking->isPaid()) {
+            $newAmount = round($amount, 2);
+            $changes += ['base_amount' => $newAmount, 'discount_amount' => 0, 'total_amount' => $newAmount];
+        }
+
         if (empty($changes) && empty($dateChanges)) {
             return false;
         }
 
         $booking->update($changes + $dateChanges);
+
+        if ($newAmount !== null) {
+            $booking->transactions()->where('status', '!=', 'paid')->update([
+                'amount' => $newAmount,
+                'unit_price' => round($newAmount / max((int) $booking->quantity, 1), 2),
+            ]);
+            Log::info('Booking price updated from Lead Connector appointment', ['booking_id' => $booking->id, 'amount' => $newAmount]);
+        }
 
         if (! empty($dateChanges)) {
             $transactionChanges = $dateChanges;
@@ -653,7 +684,7 @@ class GhlAppointmentSyncService
         $payment = $appointment['paymentMeta'] ?? [];
         $paymentStatus = $payment['bookingPaymentStatus'] ?? null;
         $paid = $paymentStatus === 'completed';
-        $amount = (float) ($payment['totalAmount'] ?? $payment['amount'] ?? 0);
+        $amount = $this->appointmentAmount($appointment) ?? 0.0;
         $createdAt = isset($appointment['dateAdded']) ? Carbon::parse($appointment['dateAdded']) : now();
 
         return DB::transaction(function () use ($tenantId, $appointment, $rental, $customer, $dates, $invoiceIds, $paid, $paymentStatus, $amount, $payment, $createdAt, $source) {
