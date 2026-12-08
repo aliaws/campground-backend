@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Auth\JwtGuard;
+use App\Http\Middleware\AuthenticateVoiceAgent;
 use App\Integrations\GHL\GhlClient;
 use App\Integrations\GHL\GhlWebhookHandler;
 use App\Models\WebhookLog;
@@ -44,6 +45,10 @@ class AppServiceProvider extends ServiceProvider
         });
 
         RateLimiter::for('customer-browse', fn (Request $request) => Limit::perMinute(60)->by($request->ip()));
+        // Voice agent (Lead Connector Voice AI): per campground key, after voice.key.
+        RateLimiter::for('voice-agent', fn (Request $request) => Limit::perMinute(120)->by(
+            'voice:'.($request->attributes->get(AuthenticateVoiceAgent::ATTRIBUTE)?->id ?? $request->ip())
+        ));
         RateLimiter::for('customer-booking', fn (Request $request) => Limit::perMinute(5)->by($request->ip()));
 
         RateLimiter::for('customer-verify', fn (Request $request) => Limit::perMinute(10)->by($request->ip()));

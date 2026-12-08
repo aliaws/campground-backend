@@ -114,6 +114,10 @@ return [
             'group' => 'organization', 'label' => "Update your own organization's settings",
             'roles' => ['owner', 'admin'], 'decider' => 'role+org',
         ],
+        'voice_agent_key.manage' => [
+            'group' => 'organization', 'label' => 'View, create and remove the voice agent key',
+            'roles' => ['owner', 'admin'], 'decider' => 'role+org',
+        ],
 
         // Engage / GHL settings. Client ID/Secret/API Version/Base
         // URL/Redirect URI/Timezone/Scopes ("Engage Identifiers") are

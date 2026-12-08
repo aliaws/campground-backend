@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\AuthenticateVoiceAgent;
 use App\Http\Middleware\CompressApiResponse;
 use App\Http\Middleware\DecompressApiRequest;
 use App\Http\Middleware\EnsureOrganizationNotBlocked;
@@ -49,6 +50,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'role' => RoleMiddleware::class,
             'permission' => PermissionMiddleware::class,
             'org.active' => EnsureOrganizationNotBlocked::class,
+            'voice.key' => AuthenticateVoiceAgent::class,
         ]);
         // HTTP compression (docs/http-compression.md). Request bodies are
         // unpacked before anything else touches them (first global

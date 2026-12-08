@@ -49,6 +49,8 @@ use App\Http\Controllers\Api\V1\Superadmin\OrganizationDataController;
 use App\Http\Controllers\Api\V1\Superadmin\PricingPlanController;
 use App\Http\Controllers\Api\V1\Superadmin\UsageBillingController;
 use App\Http\Controllers\Api\V1\Superadmin\WebhookLogController;
+use App\Http\Controllers\Api\V1\Voice\VoicePingController;
+use App\Http\Controllers\Api\V1\VoiceAgentKeyController;
 use App\Http\Controllers\Api\V1\WebhookController;
 use Illuminate\Support\Facades\Route;
 
@@ -77,6 +79,12 @@ Route::prefix('v1')->group(function () {
 
     // GHL OAuth callback (no auth - browser redirect from GHL)
     Route::get('/settings/engage/callback', [SettingsController::class, 'handleCallback']);
+
+    // Lead Connector Voice AI Custom Actions. The campground's voice agent
+    // key (Authorization: Bearer <key>) identifies the organization; no user.
+    Route::prefix('voice')->middleware(['voice.key', 'throttle:voice-agent'])->group(function () {
+        Route::get('/ping', VoicePingController::class)->name('voice.ping');
+    });
 
     // Public customer booking (no auth) — customer-facing booking site
     Route::prefix('public')->group(function () {
@@ -300,6 +308,12 @@ Route::prefix('v1')->group(function () {
                 ->middleware('permission:organization.profile.view');
             Route::put('/organization/profile', [OrganizationProfileController::class, 'update'])
                 ->middleware('permission:organization.profile.update');
+            Route::get('/organization/voice-agent-key', [VoiceAgentKeyController::class, 'show'])
+                ->middleware('permission:voice_agent_key.manage');
+            Route::post('/organization/voice-agent-key', [VoiceAgentKeyController::class, 'generate'])
+                ->middleware('permission:voice_agent_key.manage');
+            Route::delete('/organization/voice-agent-key', [VoiceAgentKeyController::class, 'destroy'])
+                ->middleware('permission:voice_agent_key.manage');
             Route::put('/organization/settings', [OrganizationSettingsController::class, 'update'])
                 ->middleware('permission:organization.settings.update');
             Route::post('/organization/settings/image', [OrganizationSettingsController::class, 'uploadImage'])
