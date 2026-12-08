@@ -49,6 +49,7 @@ use App\Http\Controllers\Api\V1\Superadmin\OrganizationDataController;
 use App\Http\Controllers\Api\V1\Superadmin\PricingPlanController;
 use App\Http\Controllers\Api\V1\Superadmin\UsageBillingController;
 use App\Http\Controllers\Api\V1\Superadmin\WebhookLogController;
+use App\Http\Controllers\Api\V1\Voice\VoiceAvailabilityController;
 use App\Http\Controllers\Api\V1\Voice\VoicePingController;
 use App\Http\Controllers\Api\V1\VoiceAgentKeyController;
 use App\Http\Controllers\Api\V1\WebhookController;
@@ -84,6 +85,7 @@ Route::prefix('v1')->group(function () {
     // key (Authorization: Bearer <key>) identifies the organization; no user.
     Route::prefix('voice')->middleware(['voice.key', 'throttle:voice-agent'])->group(function () {
         Route::get('/ping', VoicePingController::class)->name('voice.ping');
+        Route::get('/availability', VoiceAvailabilityController::class)->name('voice.availability');
     });
 
     // Public customer booking (no auth) — customer-facing booking site

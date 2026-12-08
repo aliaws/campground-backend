@@ -57,11 +57,20 @@ class GhlRentalGateway
      */
     public function fetchListingBundle(EngageProduct $product): array
     {
-        $ghlIds = $product->rentals
-            ->pluck('ghl_id')
-            ->filter()
-            ->unique()
-            ->values();
+        return $this->fetchServiceDetails($product->rentals->pluck('ghl_id')->all());
+    }
+
+    /**
+     * Details for many Lead Connector services, keyed by ghl_id. Cache misses
+     * are fetched in one concurrent batch; a service whose fetch fails is
+     * omitted.
+     *
+     * @param  array<int, ?string>  $ghlIds
+     * @return array<string, GhlServiceDetail>
+     */
+    public function fetchServiceDetails(array $ghlIds): array
+    {
+        $ghlIds = collect($ghlIds)->filter()->unique()->values();
 
         if ($ghlIds->isEmpty()) {
             return [];
