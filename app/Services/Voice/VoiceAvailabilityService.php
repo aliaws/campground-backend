@@ -76,6 +76,25 @@ class VoiceAvailabilityService
     }
 
     /**
+     * Whole-stay price of one site, whether or not it is free (null when the
+     * stay breaks its min/max length or it has no price). The booking
+     * endpoint uses it as the price ceiling for a fallback site.
+     */
+    public function siteTotal(array $candidate, string $checkIn, string $checkOut): ?float
+    {
+        $nights = max((int) CarbonImmutable::parse($checkIn)->diffInDays(CarbonImmutable::parse($checkOut)), 1);
+        $rental = $candidate['rental'];
+
+        try {
+            $detail = $rental->ghl_id ? ($this->gateway->fetchServiceDetails([$rental->ghl_id])[$rental->ghl_id] ?? null) : null;
+        } catch (Throwable) {
+            $detail = null;
+        }
+
+        return $this->stayTotal($detail, $rental, $checkIn, $checkOut, 0, $nights);
+    }
+
+    /**
      * Closest dates with the same number of nights where at least one matching
      * site is open (our own reservations only, no Lead Connector calls).
      *

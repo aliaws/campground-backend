@@ -26,6 +26,8 @@ class EngageBooking extends Model
 
     public const SOURCE_LEAD_CONNECTOR_PULL = RecordSource::LEAD_CONNECTOR_PULL;
 
+    public const SOURCE_VOICE_AI = RecordSource::VOICE_AI;
+
     public const SOURCES = RecordSource::ALL;
 
     protected $fillable = [

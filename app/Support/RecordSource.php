@@ -18,10 +18,13 @@ final class RecordSource
     /** Created by Pull Data, the 6-hourly sync or the 5-minute appointment sync. */
     public const LEAD_CONNECTOR_PULL = 'lead_connector_pull';
 
+    /** Made by the campground's Lead Connector Voice AI agent (POST /voice/reservations). */
+    public const VOICE_AI = 'voice_ai';
+
     /** Value used before webhook/pull were told apart; accepted as a filter meaning both. */
     public const LEGACY_LEAD_CONNECTOR = 'lead_connector';
 
-    public const ALL = [self::POS, self::WEBSITE, self::LEAD_CONNECTOR_WEBHOOK, self::LEAD_CONNECTOR_PULL];
+    public const ALL = [self::POS, self::WEBSITE, self::LEAD_CONNECTOR_WEBHOOK, self::LEAD_CONNECTOR_PULL, self::VOICE_AI];
 
     /** Expands the legacy `lead_connector` filter value into both Lead Connector sources. */
     public static function expandFilter(array $values): array

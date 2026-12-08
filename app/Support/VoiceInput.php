@@ -103,6 +103,34 @@ final class VoiceInput
         return ['check_in' => $checkIn, 'check_out' => $checkOut, 'nights' => $nights];
     }
 
+    /** Phone as +1XXXXXXXXXX for North American numbers (how customers are stored), else +digits; null if too short. */
+    public static function phone(mixed $value): ?string
+    {
+        if (! is_string($value) && ! is_numeric($value)) {
+            return null;
+        }
+
+        $raw = trim((string) $value);
+        $digits = preg_replace('/\D+/', '', $raw);
+
+        if (strlen($digits) === 10) {
+            return '+1'.$digits;
+        }
+
+        if (strlen($digits) === 11 && str_starts_with($digits, '1')) {
+            return '+'.$digits;
+        }
+
+        return strlen($digits) >= 8 ? '+'.$digits : null;
+    }
+
+    public static function email(mixed $value): ?string
+    {
+        $email = is_string($value) ? strtolower(trim(str_replace(' ', '', $value))) : '';
+
+        return filter_var($email, FILTER_VALIDATE_EMAIL) ? $email : null;
+    }
+
     /** "$42" or "$42.50". */
     public static function money(float $amount): string
     {

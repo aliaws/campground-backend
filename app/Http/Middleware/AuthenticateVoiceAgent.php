@@ -24,6 +24,9 @@ class AuthenticateVoiceAgent
 {
     public const ATTRIBUTE = 'voice_organization';
 
+    /** A record the call created (e.g. the reservation); its log row links to it. */
+    public const LOGGABLE_ATTRIBUTE = 'voice_loggable';
+
     public function handle(Request $request, Closure $next): Response
     {
         $key = VoiceAgentKey::findByKey($this->keyFrom($request));
@@ -73,7 +76,7 @@ class AuthenticateVoiceAgent
             $body = $response instanceof JsonResponse ? $response->getData(true) : null;
             $name = $request->route()?->getName() ?? 'voice.request';
 
-            WebhookLog::create([
+            $log = WebhookLog::create([
                 'source' => 'voice_agent',
                 'event_type' => $name,
                 'status' => $response->getStatusCode() < 400 ? 'processed' : 'failed',
@@ -87,6 +90,10 @@ class AuthenticateVoiceAgent
                     'response' => $body,
                 ],
             ]);
+
+            if ($record = $request->attributes->get(self::LOGGABLE_ATTRIBUTE)) {
+                $log->linkTo($record);
+            }
         } catch (Throwable $e) {
             Log::warning('Voice agent call could not be logged', ['error' => $e->getMessage()]);
         }
