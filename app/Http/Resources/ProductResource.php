@@ -49,6 +49,7 @@ class ProductResource extends JsonResource
             // service_category_id/service_category_name above.
             'booking_period_type' => $this->when($this->isRental(), fn () => $this->resolveBaseRental()?->booking_period_type),
             'max_guests' => $this->when($this->isRental(), fn () => $this->resolveBaseRental()?->max_guests),
+            'max_rig_length_ft' => $this->when($this->isRental(), fn () => $this->resolveBaseRental()?->max_rig_length_ft),
             'booking_settings' => $this->when($this->isRental(), fn () => $this->resolveBaseRental()?->booking_settings),
             // Inventory & Pricing tab — real Lead Connector `isVariantsEnabled`
             // flag (from the base listing's own detail response, never a

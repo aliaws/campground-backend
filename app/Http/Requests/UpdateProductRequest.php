@@ -139,6 +139,8 @@ class UpdateProductRequest extends FormRequest
             // Local-only guest capacity for the whole listing — null = any
             // number of guests (see ProductService::update()).
             'max_guests' => ['nullable', 'integer', 'min:1', 'max:1000'],
+            // Local-only longest rig (ft) for the whole listing — null = fits any rig.
+            'max_rig_length_ft' => ['nullable', 'integer', 'min:1', 'max:200'],
             'booking_period_type' => ['nullable', Rule::in(['date-time-selection', 'date-selection', 'fixed'])],
             'booking_settings' => ['nullable', 'array'],
             'booking_settings.minDuration' => ['nullable', 'numeric', 'min:0'],

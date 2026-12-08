@@ -130,6 +130,9 @@ class ProductService
         // every rental row below, same as the service category.
         $hasMaxGuestsUpdate = array_key_exists('max_guests', $data);
         $maxGuests = $data['max_guests'] ?? null;
+        // Max rig length (ft) — same: whole listing, null = fits any rig.
+        $hasMaxRigUpdate = array_key_exists('max_rig_length_ft', $data);
+        $maxRigLength = $data['max_rig_length_ft'] ?? null;
         // Manage Service's Variants tab — never the base/default rental
         // (that's $rentalData above), only the other variant rows.
         $variants = $data['variants'] ?? null;
@@ -138,6 +141,7 @@ class ProductService
             $data['listing_price'], $data['service_duration_unit'], $data['security_deposit_amount'],
             $data['service_category_id'], $data['booking_period_type'], $data['booking_settings'],
             $data['is_variants_enabled'], $data['has_quantity_enabled'], $data['max_guests'],
+            $data['max_rig_length_ft'],
         );
 
         $product->update($data);
@@ -187,6 +191,10 @@ class ProductService
 
         if ($hasMaxGuestsUpdate && $product->isRental()) {
             $product->rentals()->update(['max_guests' => $maxGuests]);
+        }
+
+        if ($hasMaxRigUpdate && $product->isRental()) {
+            $product->rentals()->update(['max_rig_length_ft' => $maxRigLength]);
         }
 
         // Keep both the product's own is_active and the base rental's

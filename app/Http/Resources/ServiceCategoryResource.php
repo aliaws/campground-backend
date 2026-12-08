@@ -12,6 +12,7 @@ class ServiceCategoryResource extends JsonResource
         return [
             'id' => $this->id,
             'name' => $this->name,
+            'site_type' => $this->site_type,
             'is_active' => $this->is_active,
             'ghl_category_id' => $this->ghl_category_id,
             'engage_sync_status' => $this->engage_sync_status,

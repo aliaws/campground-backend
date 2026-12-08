@@ -69,6 +69,7 @@ class EngageProductRental extends Model
         'is_variants_enabled',
         'has_quantity_enabled',
         'max_guests',
+        'max_rig_length_ft',
     ];
 
     protected function casts(): array
@@ -85,6 +86,7 @@ class EngageProductRental extends Model
             'is_variants_enabled' => 'boolean',
             'has_quantity_enabled' => 'boolean',
             'max_guests' => 'integer',
+            'max_rig_length_ft' => 'integer',
         ];
     }
 

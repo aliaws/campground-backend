@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\SiteType;
 use Closure;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
@@ -22,12 +23,24 @@ class EngageProductRentalCategory extends Model
 
     protected $fillable = [
         'name',
+        'site_type',
         'is_active',
         'ghl_category_id',
         'engage_sync_status',
         'engage_last_synced_at',
         'engage_organization_location_id',
     ];
+
+    protected static function booted(): void
+    {
+        // New categories (staff-created or pulled from Lead Connector) get a
+        // site type guessed from their name unless one was given.
+        static::creating(function (self $category) {
+            if (! array_key_exists('site_type', $category->getAttributes())) {
+                $category->site_type = SiteType::guessFromName($category->name);
+            }
+        });
+    }
 
     protected function casts(): array
     {
