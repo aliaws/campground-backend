@@ -52,6 +52,7 @@ use App\Http\Controllers\Api\V1\Superadmin\WebhookLogController;
 use App\Http\Controllers\Api\V1\Voice\VoiceAvailabilityController;
 use App\Http\Controllers\Api\V1\Voice\VoicePingController;
 use App\Http\Controllers\Api\V1\Voice\VoiceReservationController;
+use App\Http\Controllers\Api\V1\VoiceAgentCallController;
 use App\Http\Controllers\Api\V1\VoiceAgentKeyController;
 use App\Http\Controllers\Api\V1\WebhookController;
 use Illuminate\Support\Facades\Route;
@@ -318,6 +319,10 @@ Route::prefix('v1')->group(function () {
             Route::post('/organization/voice-agent-key', [VoiceAgentKeyController::class, 'generate'])
                 ->middleware('permission:voice_agent_key.manage');
             Route::delete('/organization/voice-agent-key', [VoiceAgentKeyController::class, 'destroy'])
+                ->middleware('permission:voice_agent_key.manage');
+            Route::get('/organization/voice-agent-calls', [VoiceAgentCallController::class, 'index'])
+                ->middleware('permission:voice_agent_key.manage');
+            Route::get('/organization/voice-agent-calls/{log}', [VoiceAgentCallController::class, 'show'])
                 ->middleware('permission:voice_agent_key.manage');
             Route::put('/organization/settings', [OrganizationSettingsController::class, 'update'])
                 ->middleware('permission:organization.settings.update');
