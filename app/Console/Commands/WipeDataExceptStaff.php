@@ -40,6 +40,7 @@ class WipeDataExceptStaff extends Command
         'engage_product_rental_features',
         'engage_rental_transactions',
         'engage_product_transactions',
+        'engage_booking_messages',
         'engage_bookings',
         'engage_product_rentals',
         'engage_products',

@@ -3,6 +3,7 @@
 namespace App\Services\Voice;
 
 use App\Models\EngageBooking;
+use App\Models\EngageCustomer;
 use App\Models\EngageOrganizationLocation;
 use App\Services\BookingService;
 use App\Services\CustomerService;
@@ -21,7 +22,7 @@ use Throwable;
  * (emailed by Lead Connector). Booked via "Voice AI".
  *
  * The agent can't read the response, so every outcome is returned as a
- * plain result for the guest/staff messages (phase 5) and the logs.
+ * plain result; VoiceGuestMessenger texts the guest / alerts staff from it.
  */
 class VoiceReservationService
 {
@@ -41,7 +42,7 @@ class VoiceReservationService
     /**
      * Outcome: created | duplicate | unavailable | invalid | failed.
      *
-     * @return array{ok: bool, outcome: string, message: string, booking: ?EngageBooking, requested_site: ?string, fallback: bool, guest: array}
+     * @return array{ok: bool, outcome: string, message: string, booking: ?EngageBooking, requested_site: ?string, fallback: bool, guest: array, customer: ?EngageCustomer, stay: ?array}
      */
     public function book(EngageOrganizationLocation $organization, array $input): array
     {
@@ -60,7 +61,7 @@ class VoiceReservationService
         $candidates = $this->availability->candidates($organization, [], null, null);
         $site = $this->matchSite($candidates, $input);
         if (! $site) {
-            return $this->result(false, 'invalid', "I couldn't find that site. Please check availability again and choose one of the sites offered.", guest: $guest);
+            return $this->result(false, 'invalid', "I couldn't find that site. Please check availability again and choose one of the sites offered.", guest: $guest, stay: $stay);
         }
 
         $guests = VoiceInput::integer($input['guests'] ?? null);
@@ -73,7 +74,7 @@ class VoiceReservationService
         return Cache::lock("lock:{$cacheKey}", 60)->block(30, function () use ($organization, $stay, $guest, $site, $candidates, $guests, $rigLength, $cacheKey) {
             $existing = $this->existingReservation($organization, $cacheKey, $guest, $site['site_id'], $stay);
             if ($existing) {
-                return $this->result(true, 'duplicate', $this->bookedMessage($existing, $organization), $existing, $site['name'], $existing->product_id !== $site['site_id'], $guest);
+                return $this->result(true, 'duplicate', $this->bookedMessage($existing, $organization), $existing, $site['name'], $existing->product_id !== $site['site_id'], $guest, $existing->customer, $stay);
             }
 
             $customer = $this->customerService->findOrCreate(
@@ -87,17 +88,17 @@ class VoiceReservationService
                 $booking = $this->tryCreate($organization, $target, $customer->id, $stay, $guests, $rigLength, $guest['notes']);
 
                 if ($booking === 'lead_connector_failed') {
-                    return $this->result(false, 'failed', "The reservation couldn't be completed in our booking system. The campground will call you to finish it.", requestedSite: $site['name'], guest: $guest);
+                    return $this->result(false, 'failed', "The reservation couldn't be completed in our booking system. The campground will call you to finish it.", requestedSite: $site['name'], guest: $guest, customer: $customer, stay: $stay);
                 }
 
                 if ($booking instanceof EngageBooking) {
                     Cache::put($cacheKey, $booking->id, now()->addMinutes(self::DUPLICATE_WINDOW_MINUTES));
 
-                    return $this->result(true, 'created', $this->bookedMessage($booking, $organization), $booking, $site['name'], $target['site_id'] !== $site['site_id'], $guest);
+                    return $this->result(true, 'created', $this->bookedMessage($booking, $organization), $booking, $site['name'], $target['site_id'] !== $site['site_id'], $guest, $customer, $stay);
                 }
             }
 
-            return $this->result(false, 'unavailable', "{$site['name']} is no longer available for those dates and no similar site is open. The campground will call you.", requestedSite: $site['name'], guest: $guest);
+            return $this->result(false, 'unavailable', "{$site['name']} is no longer available for those dates and no similar site is open. The campground will call you.", requestedSite: $site['name'], guest: $guest, customer: $customer, stay: $stay);
         });
     }
 
@@ -282,8 +283,8 @@ class VoiceReservationService
         );
     }
 
-    private function result(bool $ok, string $outcome, string $message, ?EngageBooking $booking = null, ?string $requestedSite = null, bool $fallback = false, array $guest = []): array
+    private function result(bool $ok, string $outcome, string $message, ?EngageBooking $booking = null, ?string $requestedSite = null, bool $fallback = false, array $guest = [], ?EngageCustomer $customer = null, ?array $stay = null): array
     {
-        return compact('ok', 'outcome', 'message', 'booking', 'fallback', 'guest') + ['requested_site' => $requestedSite];
+        return compact('ok', 'outcome', 'message', 'booking', 'fallback', 'guest', 'customer', 'stay') + ['requested_site' => $requestedSite];
     }
 }

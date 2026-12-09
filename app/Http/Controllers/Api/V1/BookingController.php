@@ -9,6 +9,7 @@ use App\Http\Requests\StoreBookingRequest;
 use App\Http\Requests\UpdateBookingCheckInOutRequest;
 use App\Http\Requests\UpdateBookingRequest;
 use App\Http\Requests\UpdateBookingStatusRequest;
+use App\Http\Resources\BookingMessageResource;
 use App\Http\Resources\BookingResource;
 use App\Models\EngageBooking;
 use App\Models\User;
@@ -176,6 +177,20 @@ class BookingController extends Controller
             'success' => true,
             'data' => new BookingResource($booking),
             'message' => 'Reservation retrieved.',
+        ]);
+    }
+
+    /** Texts and emails sent about this reservation (Voice AI confirmations, payment links), newest first. */
+    public function messages(Request $request, EngageBooking $booking): JsonResponse
+    {
+        if ($booking->engage_organization_location_id !== $request->user()->resolveOrganizationLocationId()) {
+            return response()->json(['success' => false, 'data' => null, 'message' => 'Reservation not found.'], 404);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => BookingMessageResource::collection($booking->messages()->get()),
+            'message' => 'Messages retrieved.',
         ]);
     }
 

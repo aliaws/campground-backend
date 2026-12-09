@@ -22,6 +22,7 @@ class GhlAuthService
         'locations.readonly',
         'contacts.readonly',
         'contacts.write',
+        'conversations/message.write',
         'products.readonly',
         'products.write',
         'products/prices.readonly',

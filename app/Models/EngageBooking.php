@@ -212,6 +212,12 @@ class EngageBooking extends Model
             && $this->created_at->lte(now()->subHours(self::voidInvoiceAfterHours()));
     }
 
+    /** Texts and emails sent about this reservation, newest first. */
+    public function messages(): HasMany
+    {
+        return $this->hasMany(EngageBookingMessage::class, 'booking_id')->latest();
+    }
+
     public function transactions(): HasMany
     {
         return $this->hasMany(EngageRentalTransaction::class, 'booking_id');

@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Integrations\GHL\GhlServiceDetail;
+use App\Mail\VoiceReservationStaffAlertMail;
 use App\Models\EngageBooking;
+use App\Models\EngageBookingMessage;
 use App\Models\EngageCustomer;
 use App\Models\EngageOrganizationLocation;
 use App\Models\EngageProduct;
@@ -14,14 +16,16 @@ use App\Models\VoiceAgentKey;
 use App\Models\WebhookLog;
 use App\Services\GhlBookingService;
 use App\Services\GhlRentalGateway;
+use App\Services\Messaging\LeadConnectorSmsService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Mockery;
 use Tests\Concerns\BuildsBillingFixtures;
 use Tests\TestCase;
 
-/** Phase 4: POST /api/v1/voice/reservations. Lead Connector is faked. */
+/** Phases 4–5: POST /api/v1/voice/reservations and the texts/emails after it. Lead Connector is faked. */
 class VoiceReservationTest extends TestCase
 {
     use BuildsBillingFixtures;
@@ -38,6 +42,11 @@ class VoiceReservationTest extends TestCase
     private bool $createFails = false;
 
     private int $created = 0;
+
+    /** @var list<array{phone: ?string, message: string}> */
+    private array $texts = [];
+
+    private bool $smsFails = false;
 
     private string $in;
 
@@ -72,6 +81,20 @@ class VoiceReservationTest extends TestCase
             $b->forceFill(['ghl_booking_id' => 'lcb-'.Str::random(6), 'ghl_invoice_id' => 'inv-'.Str::random(6)])->save();
         });
         $this->app->instance(GhlBookingService::class, $ghlBooking);
+
+        $sms = Mockery::mock(LeadConnectorSmsService::class);
+        $sms->shouldReceive('send')->andReturnUsing(function (EngageCustomer $customer, string $orgId, string $message) {
+            if ($this->smsFails) {
+                throw new \RuntimeException('Lead Connector refused to send texts.');
+            }
+            $this->texts[] = ['phone' => $customer->phone, 'message' => $message];
+
+            return 'msg-'.count($this->texts);
+        });
+        $this->app->instance(LeadConnectorSmsService::class, $sms);
+
+        Mail::fake();
+        $this->withoutDefer();
     }
 
     private function category(string $name, ?string $type): string
@@ -245,5 +268,116 @@ class VoiceReservationTest extends TestCase
             ->assertJsonPath('outcome', 'invalid');
 
         $this->assertSame(0, EngageBooking::count());
+    }
+
+    public function test_booking_texts_the_guest_the_confirmation_and_payment_link(): void
+    {
+        $site = $this->site('Site 2 – Lakeside Tent', $this->category('Tent Sites', 'tent'), 42);
+
+        $id = $this->book($this->body(['site_id' => $site->product_id]))->assertJsonPath('outcome', 'created')->json('reservation_id');
+
+        $this->assertCount(1, $this->texts);
+        $text = $this->texts[0];
+        $this->assertSame('+15550102030', $text['phone']);
+        $this->assertStringContainsString("{$this->org->name}: Your reservation for Site 2 – Lakeside Tent", $text['message']);
+        $this->assertStringContainsString('Total $126.00', $text['message']);
+        // No pay link domain known in this test: the text points to the invoice email.
+        $this->assertStringContainsString('We emailed you the invoice', $text['message']);
+
+        $messages = EngageBookingMessage::where('booking_id', $id)->get()->keyBy('purpose');
+        $this->assertSame('sent', $messages['confirmation']->status);
+        $this->assertSame('msg-1', $messages['confirmation']->provider_message_id);
+        // Lead Connector is faked, so no invoice email log exists: recorded as failed.
+        $this->assertSame('email', $messages['payment_link']->channel);
+        $this->assertSame('jane@example.test', $messages['payment_link']->recipient);
+        $this->assertSame('failed', $messages['payment_link']->status);
+        Mail::assertNothingSent();
+
+        $owner = $this->makeUser(['owner'], $this->org);
+        $this->getJson("/api/v1/bookings/{$id}/messages", $this->tokenFor($owner, $this->org))
+            ->assertOk()->assertJsonCount(2, 'data');
+    }
+
+    public function test_payment_link_is_in_the_text_when_known(): void
+    {
+        $site = $this->site('Site 2', $this->category('Tent Sites', 'tent'), 42);
+        // An older booking's pay link gives the organization's invoice domain.
+        $old = $this->makeBooking($this->org, $this->makeCustomer([$this->org]), $site->product_id);
+        EngageBooking::whereKey($old)->update(['status' => 'cancelled', 'ghl_invoice_url' => 'https://pay.example.test/l/abc']);
+
+        $id = $this->book($this->body(['site_id' => $site->product_id]))->json('reservation_id');
+        $invoiceId = EngageBooking::find($id)->ghl_invoice_id;
+
+        $this->assertStringContainsString("Pay here to keep your reservation: https://pay.example.test/invoice/{$invoiceId}", $this->texts[0]['message']);
+    }
+
+    public function test_fallback_site_is_named_in_the_text(): void
+    {
+        $tent = $this->category('Tent Sites', 'tent');
+        $chosen = $this->site('Site 2 – Lakeside Tent', $tent, 42);
+        $this->site('Site 1 – Lakeside Tent', $tent, 42);
+        $this->takenInLeadConnector[] = $chosen->ghl_id;
+
+        $this->book($this->body(['site_id' => $chosen->product_id]))->assertJsonPath('fallback', true);
+
+        $this->assertStringContainsString('Site 2 – Lakeside Tent was taken, so we reserved Site 1 – Lakeside Tent for you instead', $this->texts[0]['message']);
+    }
+
+    public function test_duplicate_call_sends_no_second_text(): void
+    {
+        $site = $this->site('Site 2', $this->category('Tent Sites', 'tent'), 42);
+
+        $this->book($this->body(['site_id' => $site->product_id]));
+        $this->book($this->body(['site_id' => $site->product_id]))->assertJsonPath('outcome', 'duplicate');
+
+        $this->assertCount(1, $this->texts);
+    }
+
+    public function test_nothing_booked_texts_we_will_call_you_and_alerts_staff(): void
+    {
+        $this->org->update(['business_email' => 'office@pines.test']);
+        $tent = $this->category('Tent Sites', 'tent');
+        $chosen = $this->site('Site 2 – Lakeside Tent', $tent, 42);
+        $this->takenInLeadConnector[] = $chosen->ghl_id;
+
+        $this->book($this->body(['site_id' => $chosen->product_id, 'notes' => 'Two dogs']))->assertJsonPath('outcome', 'unavailable');
+
+        $this->assertCount(1, $this->texts);
+        $this->assertStringContainsString("We couldn't complete your reservation for Site 2 – Lakeside Tent", $this->texts[0]['message']);
+        $this->assertStringContainsString("We'll call you shortly", $this->texts[0]['message']);
+
+        Mail::assertSent(VoiceReservationStaffAlertMail::class, function (VoiceReservationStaffAlertMail $mail) {
+            return $mail->hasTo('office@pines.test')
+                && $mail->guestTexted
+                && $mail->details['Phone'] === '+15550102030'
+                && $mail->details['Notes'] === 'Two dogs';
+        });
+
+        $this->assertSame(['callback', 'staff_alert'], EngageBookingMessage::orderBy('purpose')->pluck('purpose')->all());
+        $this->assertSame(2, EngageBookingMessage::where('status', 'sent')->whereNull('booking_id')->count());
+    }
+
+    public function test_failed_text_never_undoes_the_reservation(): void
+    {
+        $site = $this->site('Site 2', $this->category('Tent Sites', 'tent'), 42);
+        $this->smsFails = true;
+
+        $id = $this->book($this->body(['site_id' => $site->product_id]))->assertJsonPath('outcome', 'created')->json('reservation_id');
+
+        $this->assertNotNull(EngageBooking::find($id));
+        $message = EngageBookingMessage::where('booking_id', $id)->where('purpose', 'confirmation')->sole();
+        $this->assertSame('failed', $message->status);
+        $this->assertStringContainsString('refused to send texts', $message->error);
+    }
+
+    public function test_bad_input_with_a_phone_alerts_staff_without_texting(): void
+    {
+        $this->org->update(['business_email' => 'office@pines.test']);
+        $this->site('Site 2', $this->category('Tent Sites', 'tent'), 42);
+
+        $this->book($this->body(['site_name' => 'site 77']))->assertJsonPath('outcome', 'invalid');
+
+        $this->assertSame([], $this->texts);
+        Mail::assertSent(VoiceReservationStaffAlertMail::class, fn ($mail) => ! $mail->guestTexted);
     }
 }
