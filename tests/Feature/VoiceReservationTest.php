@@ -16,6 +16,7 @@ use App\Models\VoiceAgentKey;
 use App\Models\WebhookLog;
 use App\Services\GhlBookingService;
 use App\Services\GhlRentalGateway;
+use App\Services\GhlService;
 use App\Services\Messaging\LeadConnectorSmsService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -80,6 +81,8 @@ class VoiceReservationTest extends TestCase
             $this->created++;
             $b->forceFill(['ghl_booking_id' => 'lcb-'.Str::random(6), 'ghl_invoice_id' => 'inv-'.Str::random(6)])->save();
         });
+        $ghlBooking->shouldReceive('voidInvoice');
+        $ghlBooking->shouldReceive('cancelBooking');
         $this->app->instance(GhlBookingService::class, $ghlBooking);
 
         $sms = Mockery::mock(LeadConnectorSmsService::class);
@@ -379,5 +382,33 @@ class VoiceReservationTest extends TestCase
 
         $this->assertSame([], $this->texts);
         Mail::assertSent(VoiceReservationStaffAlertMail::class, fn ($mail) => ! $mail->guestTexted);
+    }
+
+    public function test_end_to_end_availability_then_reservation_then_release(): void
+    {
+        $this->site('Site 2 – Lakeside Tent', $this->category('Tent Sites', 'tent'), 42);
+        $ghl = Mockery::mock(GhlService::class)->makePartial();
+        $ghl->shouldReceive('reconcileInvoiceStatus')->andReturnUsing(fn (EngageBooking $b) => $b);
+        $this->app->instance(GhlService::class, $ghl);
+
+        $siteId = $this->getJson("/api/v1/voice/availability?check_in={$this->in}&nights=3&site_type=tent&guests=2", ['Authorization' => 'Bearer '.$this->key])
+            ->assertOk()->assertJsonPath('available', true)->json('options.0.site_id');
+
+        $id = $this->book($this->body(['site_id' => $siteId]))->assertJsonPath('outcome', 'created')->json('reservation_id');
+        $this->assertStringContainsString('Please pay within 24 hours', $this->texts[0]['message']);
+
+        // Not yet past the hold: kept.
+        $this->artisan('bookings:void-unpaid-invoices', ['--location' => $this->org->id]);
+        $this->assertSame('pending', EngageBooking::find($id)->status);
+
+        EngageBooking::whereKey($id)->update(['created_at' => now()->subHours(25)]);
+        $this->artisan('bookings:void-unpaid-invoices', ['--location' => $this->org->id]);
+
+        $this->assertSame('cancelled', EngageBooking::find($id)->status);
+        $this->assertStringContainsString('was released because it wasn\'t paid in time', end($this->texts)['message']);
+
+        // The site is open again.
+        $this->getJson("/api/v1/voice/availability?check_in={$this->in}&nights=3&site_type=tent", ['Authorization' => 'Bearer '.$this->key])
+            ->assertJsonPath('options.0.site_id', $siteId);
     }
 }
