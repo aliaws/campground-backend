@@ -23,6 +23,8 @@ class EngageBookingMessage extends Model
 
     public const PURPOSE_STAFF_ALERT = 'staff_alert';
 
+    public const PURPOSE_RELEASED = 'released';
+
     public const STATUS_SENT = 'sent';
 
     public const STATUS_FAILED = 'failed';

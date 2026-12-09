@@ -35,6 +35,7 @@ class UpdateOrganizationSettingsRequest extends FormRequest
             'support_url' => ['sometimes', 'nullable', 'url:http,https', 'max:2048'],
             'support_email' => ['sometimes', 'nullable', 'email', 'max:255'],
             'show_footer_attribution' => ['sometimes', 'boolean'],
+            'voice_hold_hours' => ['sometimes', 'integer', 'min:1', 'max:'.OrganizationSetting::MAX_VOICE_HOLD_HOURS],
         ];
     }
 

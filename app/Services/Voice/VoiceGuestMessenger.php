@@ -7,6 +7,7 @@ use App\Models\EngageBooking;
 use App\Models\EngageBookingMessage;
 use App\Models\EngageCustomer;
 use App\Models\EngageOrganizationLocation;
+use App\Models\OrganizationSetting;
 use App\Models\User;
 use App\Models\WebhookLog;
 use App\Services\GhlLocationContext;
@@ -21,7 +22,8 @@ use Throwable;
  * agent can't read the POST response, so the guest learns it here):
  *  - booked: one text with site, dates, total and the payment link; the
  *    invoice email Lead Connector already sent is recorded with its result;
- *  - not booked: a "we'll call you" text and an email to the campground.
+ *  - not booked: a "we'll call you" text and an email to the campground;
+ *  - released (unpaid after the hold time): a text saying the site was let go.
  * Every message is saved as an EngageBookingMessage. Nothing here throws:
  * a failed message never undoes the reservation.
  */
@@ -94,12 +96,35 @@ class VoiceGuestMessenger
             $lines[] = "{$organization->name}: Your reservation for {$site}, {$dates}, is booked. Total {$total}.";
         }
 
+        $hours = OrganizationSetting::voiceHoldHoursFor($organization->id);
+        $deadline = 'within '.$hours.' '.($hours === 1 ? 'hour' : 'hours');
         $payLink = $booking->ghlInvoiceViewUrl();
         $lines[] = $payLink
-            ? "Pay here to keep your reservation: {$payLink}"
-            : 'We emailed you the invoice to pay and keep your reservation.';
+            ? "Please pay {$deadline} to keep it: {$payLink}"
+            : "We emailed you the invoice. Please pay {$deadline} to keep your reservation.";
 
         return implode(' ', $lines);
+    }
+
+    /** The reservation was released because it wasn't paid within the hold time. */
+    public function reservationReleased(EngageOrganizationLocation $organization, EngageBooking $booking): void
+    {
+        $previous = $this->locationContext->get();
+        $this->locationContext->set($organization->id);
+
+        try {
+            $booking->loadMissing(['product', 'customer']);
+            $timezone = $organization->timezone ?: (string) config('app.timezone');
+            $site = $booking->product?->name ?? 'your campsite';
+            $dates = VoiceInput::dateRange($booking->check_in_date->toDateString(), $booking->check_out_date->toDateString(), $timezone);
+
+            $this->text($organization, $booking->customer, $booking, EngageBookingMessage::PURPOSE_RELEASED,
+                "{$organization->name}: Your reservation for {$site}, {$dates}, was released because it wasn't paid in time. Call us if you'd still like to book.");
+        } catch (Throwable $e) {
+            Log::error('Voice reservation release text failed', ['booking' => $booking->id, 'error' => $e->getMessage()]);
+        } finally {
+            $this->locationContext->set($previous);
+        }
     }
 
     private function callbackText(EngageOrganizationLocation $organization, array $result): string

@@ -308,7 +308,7 @@ class VoiceReservationTest extends TestCase
         $id = $this->book($this->body(['site_id' => $site->product_id]))->json('reservation_id');
         $invoiceId = EngageBooking::find($id)->ghl_invoice_id;
 
-        $this->assertStringContainsString("Pay here to keep your reservation: https://pay.example.test/invoice/{$invoiceId}", $this->texts[0]['message']);
+        $this->assertStringContainsString("Please pay within 24 hours to keep it: https://pay.example.test/invoice/{$invoiceId}", $this->texts[0]['message']);
     }
 
     public function test_fallback_site_is_named_in_the_text(): void

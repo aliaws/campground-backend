@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Models\OrganizationSetting;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -40,6 +41,9 @@ class OrganizationSettingResource extends JsonResource
                 'url' => $this->support_url,
                 'email' => $this->support_email,
                 'show_footer_attribution' => (bool) $this->show_footer_attribution,
+            ],
+            'voice_agent' => [
+                'hold_hours' => (int) ($this->voice_hold_hours ?? OrganizationSetting::DEFAULT_VOICE_HOLD_HOURS),
             ],
             'business' => [
                 'email' => $organization?->business_email,

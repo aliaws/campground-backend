@@ -23,6 +23,11 @@ class OrganizationSetting extends Model
 
     public const THEMES = ['light', 'dark'];
 
+    /** Hours an unpaid Voice AI reservation holds its site (Phase 6). */
+    public const DEFAULT_VOICE_HOLD_HOURS = 24;
+
+    public const MAX_VOICE_HOLD_HOURS = 168;
+
     protected $fillable = [
         'engage_organization_location_id',
         'brand_subtitle',
@@ -37,12 +42,14 @@ class OrganizationSetting extends Model
         'support_url',
         'support_email',
         'show_footer_attribution',
+        'voice_hold_hours',
     ];
 
     protected $attributes = [
         'hide_empty_categories' => true,
         'currency' => 'USD',
         'show_footer_attribution' => true,
+        'voice_hold_hours' => self::DEFAULT_VOICE_HOLD_HOURS,
     ];
 
     protected function casts(): array
@@ -51,12 +58,21 @@ class OrganizationSetting extends Model
             'hide_empty_categories' => 'boolean',
             'show_footer_attribution' => 'boolean',
             'tax_rate' => 'decimal:3',
+            'voice_hold_hours' => 'integer',
         ];
     }
 
     public function organizationLocation(): BelongsTo
     {
         return $this->belongsTo(EngageOrganizationLocation::class, 'engage_organization_location_id');
+    }
+
+    /** Hours an unpaid Voice AI reservation of this organization holds its site. */
+    public static function voiceHoldHoursFor(string $locationId): int
+    {
+        $hours = static::query()->where('engage_organization_location_id', $locationId)->value('voice_hold_hours');
+
+        return max(1, (int) ($hours ?? self::DEFAULT_VOICE_HOLD_HOURS));
     }
 
     /** The organization's saved row, or an unsaved one with the defaults. */

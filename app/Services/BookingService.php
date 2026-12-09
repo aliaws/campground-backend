@@ -793,6 +793,31 @@ class BookingService
     }
 
     /**
+     * Releases an unpaid Voice AI reservation after its hold time (Settings,
+     * 24 hours by default; bookings:void-unpaid-invoices). Same as the Void
+     * button — invoice voided in Lead Connector first, then the reservation
+     * cancelled here and in Lead Connector — but without the button's 24-hour
+     * minimum, since the campground chose the hold time. The caller checks the
+     * invoice against Lead Connector first, so a just-paid one is never voided.
+     */
+    public function releaseUnpaidVoiceReservation(EngageBooking $booking): EngageBooking
+    {
+        $booking->loadMissing('transactions');
+
+        if ($booking->source !== EngageBooking::SOURCE_VOICE_AI) {
+            throw new \InvalidArgumentException('Only Voice AI reservations are released on the hold time.');
+        }
+
+        if (! $booking->hasOpenUnpaidInvoice() || $booking->ghl_invoice_status === 'partially_paid') {
+            throw new \InvalidArgumentException('The reservation is paid or has no open unpaid invoice.');
+        }
+
+        $this->ghlBookingService->voidInvoice($booking);
+
+        return $this->cancelAfterInvoiceVoided($booking);
+    }
+
+    /**
      * The invoice was voided in Lead Connector itself, not through
      * voidInvoice() above — found by Pull Data, the daily sync, a bookings
      * list reload or the InvoiceVoid webhook. Cancels the booking so its
